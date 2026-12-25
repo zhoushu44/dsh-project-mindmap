@@ -63,9 +63,9 @@ function parseMap(source) {
     }
   }
 
-  // 必须看到导图节点行（`^UID` 的正文行或 `- [[链接]]_[…]`）或 simplemindmap 标签；
-  // 普通笔记里恰好写了 `# metadata`、`# textdata` 两个标题不算导图。
-  if (!hasMapNode && !hasMapTag(lines)) return null;
+  // 必须看到导图节点行（`^UID` 的正文行或 `- [[链接]]_[…]`）、simplemindmap 标签，
+  // 或真正的 metadata 代码块；普通笔记里恰好写了 `# metadata`、`# textdata` 两个标题不算导图。
+  if (!hasMapNode && !hasMapTag(lines) && !metadata) return null;
   const note = { text: body.join('\n'), links: [...links], isMap: true };
   if (metadata) note.metadata = metadata;
   return note;

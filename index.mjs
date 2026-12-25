@@ -55,7 +55,13 @@ export function apply(ctx, config = {}) {
           return failure('changed', '项目已切换，请刷新后再操作。');
         }
         const revision = version(cwd);
-        const value = await kb.panel(cwd, method, payload, signal);
+        // 保存前最后一次版本复核：别的会话在这期间解绑/换库就别再写盘。
+        const guard = method === 'save' ? () => {
+          if (version(cwd) !== revision) {
+            throw Object.assign(new Error('知识库绑定已变化，保存已取消。'), { code: 'CHANGED' });
+          }
+        } : undefined;
+        const value = await kb.panel(cwd, method, payload, signal, guard);
         if (method === 'bind' || method === 'unbind') versions.set(identity(cwd), version(cwd) + 1);
         else if (revision !== version(cwd)) return failure('changed', '知识库绑定已变化，请刷新。');
         const live = ctx.sessions.get(payload.sessionId);
@@ -64,6 +70,7 @@ export function apply(ctx, config = {}) {
       } catch (error) {
         if (signal.aborted) throw error;
         if (error?.code === 'CONFLICT') return failure('conflict', error.message || '笔记已在外部修改，请重新打开后再保存。');
+        if (error?.code === 'CHANGED') return failure('changed', error.message || '知识库绑定已变化，保存已取消。');
         return failure('invalid', error?.code ? '无法访问项目或知识库，请检查目录和权限。' : error.message);
       }
     });
