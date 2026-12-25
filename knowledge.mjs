@@ -88,8 +88,15 @@ async function findMaps(root, files, signal) {
 // 文本编辑沿用原文件的 BOM 与换行风格；导图走结构化写回。
 function encodeText(raw, text) {
   if (typeof text !== 'string' || !text.isWellFormed()) throw new Error('正文必须是有效的文本');
+  // 正文没有变化时逐字节返回原文，避免只改一个字就重编码整篇笔记。
+  if (text === parseNote(raw).text) return raw;
+  const rest = raw.replace(/\r\n/g, '');
+  if (rest.includes('\r')) throw new Error('这篇笔记使用不受支持的换行格式，暂不支持保存。');
+  const crlf = raw.includes('\r\n');
+  if (crlf && rest.includes('\n')) throw new Error('这篇笔记混用了不同的换行格式，请先统一换行后再保存。');
   let body = text;
-  if (raw.includes('\r\n')) body = body.replace(/\r\n?/g, '\n').replace(/\n/g, '\r\n');
+  if (crlf) body = body.replace(/\r\n?/g, '\n').replace(/\n/g, '\r\n');
+  else body = body.replace(/\r\n?/g, '\n');
   if (raw.startsWith('\uFEFF')) body = '\uFEFF' + body.replace(/^\uFEFF/, '');
   return body;
 }
@@ -155,7 +162,6 @@ export function createKnowledge(store, options = {}) {
             return encodeText(raw, params.text);
           },
         });
-        signal?.throwIfAborted();
         return { path: file, revision: result.revision, backup: result.backup ?? null };
       }
       case 'state': return state(cwd, signal);

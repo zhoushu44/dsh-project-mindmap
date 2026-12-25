@@ -192,3 +192,20 @@ test('独立模块并行替换不丢其他项目，读到的 root 和 main 始�
     assert.deepEqual(await reopened.get(path), { root, main: `${i}.md` });
   }
 });
+
+test('绑定落库的是规范化真实路径，经目录连接别名设置也读回真实路径', async t => {
+  const { dir, cwd, root, store, verifyTemp } = await fixture(t);
+  const tmp = await verifyTemp();
+  const alias = join(tmp, '别名');
+  await symlink(tmp, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  try {
+    const viaAlias = join(alias, basename(root));
+    assert.notEqual(viaAlias, root);
+    const stored = await store.set(cwd, { root: viaAlias, main: '' });
+    assert.deepEqual(stored, { root, main: '' });
+    assert.deepEqual(await store.get(cwd), { root, main: '' });
+    assert.deepEqual(await createStore(dir).get(cwd), { root, main: '' });
+  } finally {
+    await rm(alias, { force: true });
+  }
+});

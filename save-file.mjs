@@ -15,8 +15,8 @@ const binary = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 const digest = (prefix, data = '') => createHash('sha256').update(prefix).update('\0').update(data).digest('hex');
 const key = target => process.platform === 'win32' ? target.toLowerCase() : target;
 
-function conflict(cause) {
-  return Object.assign(new Error('笔记已变化，请重新打开后再保存', { cause }), { code: 'CONFLICT' });
+function conflict(cause, message = '笔记已变化，请重新打开后再保存') {
+  return Object.assign(new Error(message, { cause }), { code: 'CONFLICT' });
 }
 
 // 原本已校验通过，提交时却不是普通笔记（或路径消失）即视为冲突。保留实际 I/O 错误。
@@ -32,7 +32,7 @@ function cancelled(signal) {
 }
 
 function failure(error, action) {
-  if (error?.code === 'CONFLICT') return conflict(error);
+  if (error?.code === 'CONFLICT') return conflict(error, error.message || undefined);
   const reason = {
     ENOENT: '目录或文件不存在', ENOTDIR: '目录无效', EEXIST: '文件已存在',
     EACCES: '权限不足', EPERM: '没有权限或文件正在使用', EROFS: '文件系统只读',

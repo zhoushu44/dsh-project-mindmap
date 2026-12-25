@@ -114,9 +114,10 @@ export function createStore(dir) {
       return run(cwd, async file => {
         const info = await lstat(data.root);
         if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('知识库须为普通目录，不能是文件或链接');
-        localRoot(await realpath(data.root));
-        await save(folder, file, data);
-        return data;
+        // 落库的是规范化后的真实路径，避免 8.3 短名、目录联接或大小写别名留在绑定里。
+        const stored = { root: localRoot(await realpath(data.root)), main: data.main };
+        await save(folder, file, stored);
+        return stored;
       });
     },
 

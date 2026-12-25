@@ -184,3 +184,16 @@ test('search 在 32 MiB 总读取预算处截断', async t => {
   assert.equal(result.hits.length, 32);
   assert.equal(result.truncated, true);
 });
+
+test('readNote 拒绝非 UTF-8 和含 NUL/控制字符的笔记，search 不把乱码当命中', async t => {
+  const root = await fixture(t);
+  await fs.writeFile(join(root, '坏字节.md'), Buffer.from([0x61, 0xc3, 0x28]));
+  await fs.writeFile(join(root, '空字节.md'), Buffer.from([0x41, 0x00, 0x42]));
+  await fs.writeFile(join(root, '转义.md'), Buffer.from([0x41, 0x1b, 0x42]));
+  for (const name of ['坏字节.md', '空字节.md', '转义.md']) {
+    await assert.rejects(readNote(root, name), { message: /UTF-8/ }, name);
+  }
+  const result = await search(root, 'A');
+  assert.deepEqual(result.hits, []);
+  assert.equal(result.truncated, true);
+});

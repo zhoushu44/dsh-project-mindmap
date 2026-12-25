@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, realpath, rm, unlink, writeFile } from 'node:fs/promises';
+import fs from 'node:fs';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { createKnowledge } from './knowledge.mjs';
@@ -30,10 +31,12 @@ async function fixture(t, files = {}) {
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, text);
   }
-  const api = createKnowledge(createStore(join(tmp, '配置')));
+  const backupDir = join(tmp, '备份');
+  const api = createKnowledge(createStore(join(tmp, '配置')), { backupDir });
   return {
     root,
-    panel: (method, params = {}) => api.panel(cwd, method, params),
+    backupDir,
+    panel: (method, params = {}, signal) => api.panel(cwd, method, params, signal),
     tool: async args => JSON.parse(await api.tool(cwd, args)),
     context: () => api.context(cwd),
   };
@@ -175,4 +178,59 @@ test('裸名重名、越界、缺失和自链接不跳转；显式路径仍可�
   assert.deepEqual(note.tree.children.map(node => [node.title, node.link]), [
     ['流程', undefined], ['步骤', undefined], ['缺失', undefined], ['资料', undefined], ['指定流程', '乙/流程.md'],
   ]);
+});
+
+test('文本保存保持原换行与 BOM；未改动时逐字节返回原文且不落盘', async t => {
+  const original = '\uFEFF# 标题\r\n\r\n正文  ';
+  const { root, panel, backupDir } = await fixture(t, { [main]: original });
+  await panel('bind', { root, main });
+  const opened = await panel('edit', { path: main });
+  assert.equal(opened.kind, 'text');
+  assert.equal(opened.text, '# 标题\n\n正文  ');
+  const same = await panel('save', { path: main, revision: opened.revision, kind: 'text', text: opened.text });
+  assert.equal(same.revision, opened.revision);
+  assert.equal(same.backup, null);
+  assert.equal(await readFile(join(root, main), 'utf8'), original);
+  const changed = await panel('save', { path: main, revision: opened.revision, kind: 'text',
+    text: opened.text.replace('正文', '新正文') });
+  assert.equal(changed.backup.startsWith(backupDir), true);
+  assert.equal(await readFile(join(root, main), 'utf8'), '\uFEFF# 标题\r\n\r\n新正文  ');
+  assert.equal(await readFile(changed.backup, 'utf8'), original);
+});
+
+test('混用换行或单独 CR 的笔记不改动可原样保存，改动时拒绝并提示先统一换行', async t => {
+  for (const original of ['第一行\n第二行\r\n第三行', '第一行\r第二行']) {
+    const { root, panel } = await fixture(t, { [main]: original });
+    await panel('bind', { root, main });
+    const opened = await panel('edit', { path: main });
+    const same = await panel('save', { path: main, revision: opened.revision, kind: 'text', text: opened.text });
+    assert.equal(same.backup, null);
+    assert.equal(await readFile(join(root, main), 'utf8'), original);
+    await assert.rejects(
+      panel('save', { path: main, revision: opened.revision, kind: 'text', text: `${opened.text}\n新增` }),
+      { message: /换行/ });
+    assert.equal(await readFile(join(root, main), 'utf8'), original);
+  }
+});
+
+test('提交完成后请求再取消也返回新版本，不留下客户端看不懂的旧 revision', async t => {
+  const { root, panel } = await fixture(t, { [main]: '原文' });
+  await panel('bind', { root, main });
+  const opened = await panel('edit', { path: main });
+  const controller = new AbortController();
+  const rename = fs.renameSync;
+  const injected = t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to);
+    controller.abort();
+  });
+  try {
+    const saved = await panel('save',
+      { path: main, revision: opened.revision, kind: 'text', text: '已写入' }, controller.signal);
+    assert.equal(controller.signal.aborted, true);
+    assert.notEqual(saved.revision, opened.revision);
+    assert.equal(await readFile(join(root, main), 'utf8'), '已写入');
+    assert.equal((await panel('edit', { path: main })).revision, saved.revision);
+  } finally {
+    injected.mock.restore();
+  }
 });

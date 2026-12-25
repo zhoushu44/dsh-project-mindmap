@@ -377,3 +377,31 @@ test('备份按源文件分组，滚动保留最近 20 份，不删除非模块�
   assert.notEqual(path.dirname(savedOther.backup), group);
   assert.equal(await readFile(savedOther.backup, 'utf8'), '另一篇');
 });
+
+test('编辑后目标变成目录、硬链接或符号链接时，保存报告版本冲突', async t => {
+  const replaced = await fixture(t);
+  const { revision } = await replaced.read();
+  await unlink(replaced.target);
+  await mkdir(replaced.target);
+  await assert.rejects(replaced.save(revision), { code: 'CONFLICT', message: /普通|目录|链接/ });
+  assert.ok((await lstat(replaced.target)).isDirectory());
+
+  const hard = await fixture(t);
+  const hardOld = await hard.read();
+  await link(hard.target, path.join(hard.dir, '另外的名字.md'));
+  await assert.rejects(hard.save(hardOld.revision), { code: 'CONFLICT', message: /普通|链接/ });
+  assert.equal(await readFile(hard.target, 'utf8'), original);
+
+  const soft = await fixture(t);
+  const softOld = await soft.read();
+  const decoy = path.join(soft.dir, '外部.md');
+  await writeFile(decoy, original, { flag: 'wx' });
+  await unlink(soft.target);
+  try {
+    await symlink(decoy, soft.target, 'file');
+  } catch (error) {
+    if (process.platform === 'win32' && error.code === 'EPERM') return;
+    throw error;
+  }
+  await assert.rejects(soft.save(softOld.revision), { code: 'CONFLICT', message: /普通|链接/ });
+});

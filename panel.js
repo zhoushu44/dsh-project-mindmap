@@ -78,11 +78,15 @@ window.__ModuleLoader__.load({
       const [value, setValue] = React.useState(node.title);
       const [invalid, setInvalid] = React.useState(false);
       const field = React.useRef(null);
+      const previousId = React.useRef(node.id);
       React.useEffect(() => {
-        setValue(node.title); setInvalid(false);
-        // 新建节点后直接进入命名状态，键盘用户可立即输入。
-        if (node.title === '新主题' && field.current) { field.current.focus(); field.current.select(); }
+        // 新建节点后直接进入命名状态，键盘用户可立即输入；只在换节点时执行。
+        const fresh = previousId.current !== node.id;
+        previousId.current = node.id;
+        if (fresh && node.title === '新主题' && field.current) { field.current.focus(); field.current.select(); }
       }, [node.id]);
+      // 画布双击改名后要同步常驻输入框，否则两处会互相覆盖。
+      React.useEffect(() => { setValue(node.title); setInvalid(false); }, [node.id, node.title]);
       const locked = !!node.locked;
       const commit = next => {
         setValue(next);
@@ -91,12 +95,14 @@ window.__ModuleLoader__.load({
         onRename(node, next);
       };
       return h('div', { className: 'pmm-nodebar' },
-        h('span', { className: 'pmm-sub' }, locked ? '该节点含富文本格式，只能调整位置或增删子级。' : '编辑选中节点'),
+        h('span', { className: 'pmm-sub' }, locked
+          ? '该节点含格式、多段文字或历史标题，不能改名或删除，但可以加子级、同级或调整位置。'
+          : '编辑选中节点'),
         h('input', { className: 'pmm-field', 'aria-label': '节点标题', value, maxLength: 256, disabled: locked, ref: field,
           'aria-invalid': invalid ? 'true' : undefined, onChange: e => commit(e.target.value),
           onBlur: () => { if (invalid) { setValue(node.title); setInvalid(false); } } }),
-        button('新增子节点', () => onAction(node, 'child'), 'outline', { disabled: busy || locked }),
-        button('新增同级', () => onAction(node, 'sibling'), 'outline', { disabled: busy || locked || node.id === rootId }),
+        button('新增子节点', () => onAction(node, 'child'), 'outline', { disabled: busy }),
+        button('新增同级', () => onAction(node, 'sibling'), 'outline', { disabled: busy || node.id === rootId }),
         button('上移', () => onAction(node, 'up'), 'outline', { disabled: busy || node.id === rootId }),
         button('下移', () => onAction(node, 'down'), 'outline', { disabled: busy || node.id === rootId }),
         button(confirmId === node.id ? '确认删除' : '删除节点', () => onAction(node, 'delete'), 'red',
@@ -128,6 +134,8 @@ window.__ModuleLoader__.load({
       const current = useRef(null);
       const queue = useRef(null);
       const editorRef = useRef(null);
+      const mounted = useRef(true);
+      const draftTimer = useRef(null);
       editorRef.current = editor;
 
       const rpc = useCallback(async (method, params, signal) => {
@@ -139,6 +147,31 @@ window.__ModuleLoader__.load({
         }
         return result.value;
       }, [connection, sessionId, cwd]);
+
+      // 每个笔记一份自动保存队列：保存成功清掉本地草稿，冲突/失败时保留草稿与提示。
+      const makeQueue = useCallback((file, revision) => createAutosave({
+        revision,
+        save: (value, rev) => rpc('save', { path: file, revision: rev, kind: value.kind,
+          ...(value.kind === 'map' ? { tree: value.tree } : { text: value.text }) }),
+        onState: state => {
+          if (!mounted.current) return;
+          setEditState(state);
+          if (state.status === 'saved' && !state.dirty) clearDraft(cwd, file);
+        },
+      }), [rpc, cwd]);
+
+      const cancelDraftTimer = () => {
+        if (draftTimer.current !== null) { clearTimeout(draftTimer.current); draftTimer.current = null; }
+      };
+
+      // 卸载（切会话/切项目/关面板）时先把草稿写完再释放队列，草稿留在本地存储，下次可恢复。
+      useEffect(() => () => {
+        mounted.current = false;
+        cancelDraftTimer();
+        const q = queue.current;
+        queue.current = null;
+        if (q) void q.flush().then(() => q.dispose(), () => q.dispose());
+      }, []);
 
       // 每个面板只有最后一个读取请求可以落地。切换工作区由父组件的 key 彻底分离。
       const run = useCallback(async work => {
@@ -159,6 +192,15 @@ window.__ModuleLoader__.load({
       }, [rpc]);
 
       const sync = useCallback((method = 'state', params = {}) => run(async request => {
+        const opening = queue.current;
+        if (opening) {
+          const clean = await opening.flush();
+          if (!clean || opening.getState().dirty) {
+            setEditState(opening.getState());
+            setError('当前笔记还有未保存的修改或版本冲突，请先处理后再刷新。');
+            return;
+          }
+        }
         const state = await request(method, params);
         const previous = current.current;
         const keep = method === 'state' && previous?.root === state.root && previous?.main === state.main
@@ -184,7 +226,9 @@ window.__ModuleLoader__.load({
         void sync();
         return () => { pending.current?.abort(); pending.current = null; };
       }, [sync]);
-      useEffect(() => tab?.actions?.bindCommands?.({ refresh: () => { if (!edit && !busy && !preview) void sync(); } }), [tab?.actions, edit, busy, preview, sync]);
+      useEffect(() => tab?.actions?.bindCommands?.({ refresh: () => {
+        if (!editorRef.current && !edit && !busy && !preview) void sync();
+      } }), [tab?.actions, edit, busy, preview, sync]);
 
       const openNote = (path, display = 'auto', pop = false, focus = '') => (async () => {
         if (editorRef.current && !(await leaveEdit())) return;
@@ -226,7 +270,13 @@ window.__ModuleLoader__.load({
         const q = queue.current;
         if (!q) return;
         q.change(value);
-        saveDraft(cwd, editorRef.current?.path ?? '', q.getState().revision, value);
+        // 大导图每次击键都序列化整棵树太重，400ms 防抖后再写本地草稿。
+        cancelDraftTimer();
+        draftTimer.current = setTimeout(() => {
+          draftTimer.current = null;
+          const cur = editorRef.current;
+          if (cur && queue.current === q) saveDraft(cwd, cur.path, q.getState().revision, value);
+        }, 400);
       };
       const beginEdit = (file = note?.path) => {
         if (!file) return;
@@ -234,12 +284,8 @@ window.__ModuleLoader__.load({
         void run(async request => {
           const data = await request('edit', { path: file });
           queue.current?.dispose();
-          const q = createAutosave({
-            revision: data.revision,
-            save: (value, revision) => rpc('save', { path: file, revision, kind: value.kind,
-              ...(value.kind === 'map' ? { tree: value.tree } : { text: value.text }) }),
-            onState: state => setEditState(state),
-          });
+          cancelDraftTimer();
+          const q = makeQueue(file, data.revision);
           queue.current = q;
           let value = data.kind === 'map' ? { kind: 'map', tree: data.tree } : { kind: 'text', text: data.text };
           let notice = '';
@@ -277,7 +323,8 @@ window.__ModuleLoader__.load({
         const cur = editorRef.current;
         if (!cur || cur.value.kind !== 'map') return;
         if (action === 'delete') {
-          if (deleteId !== node.id) { setDeleteId(node.id); return; }
+          // 第一次按键只请求确认，并让常驻工具条显示出来，避免键盘删除没有反馈。
+          if (deleteId !== node.id) { setDeleteId(node.id); setActiveId(node.id); return; }
           setDeleteId('');
         }
         let result;
@@ -297,6 +344,7 @@ window.__ModuleLoader__.load({
         setEditState(state);
         if (state.status === 'conflict' || state.dirty) return false;
         q.dispose(); queue.current = null;
+        cancelDraftTimer();
         clearDraft(cwd, cur.path);
         setEditor(null); setEditState(null); setActiveId(''); setDeleteId('');
         return true;
@@ -308,10 +356,34 @@ window.__ModuleLoader__.load({
       const reloadEditor = () => {
         const cur = editorRef.current; if (!cur) return;
         queue.current?.dispose(); queue.current = null;
+        cancelDraftTimer();
         clearDraft(cwd, cur.path);
         setEditor(null); setEditState(null); setActiveId(''); setDeleteId('');
         beginEdit(cur.path);
       };
+      // 冲突后的明确选择：先取磁盘最新版本号，再用当前草稿覆盖保存（按钮上写明会覆盖外部改动）。
+      const resolveConflict = () => {
+        const cur = editorRef.current; if (!cur) return;
+        void run(async request => {
+          const fresh = await request('edit', { path: cur.path });
+          if (fresh.kind !== cur.kind) throw new Error('磁盘上的笔记类型已变化，请重新载入后再编辑。');
+          const saved = await request('save', { path: cur.path, revision: fresh.revision, kind: cur.kind,
+            ...(cur.kind === 'map' ? { tree: cur.value.tree } : { text: cur.value.text }) });
+          queue.current?.dispose();
+          cancelDraftTimer();
+          queue.current = makeQueue(cur.path, saved.revision);
+          setEditor({ ...cur, revision: saved.revision });
+          setEditState(queue.current.getState());
+          clearDraft(cwd, cur.path);
+          setError('');
+        });
+      };
+      const retrySave = async () => {
+        const q = queue.current; if (!q) return;
+        await q.retry();
+        if (mounted.current) setEditState(q.getState());
+      };
+      const selectNode = id => { setActiveId(id); setDeleteId(''); };
       const isSetup = edit || !library?.bound;
       const picker = isSetup && renderFactorySlot ? renderFactorySlot('directory.browser', {
         open: picking, busy, onPicked: inspect, onCancel: () => setPicking(false),
@@ -323,7 +395,7 @@ window.__ModuleLoader__.load({
         return h('section', { className: 'pmm-setup' }, h('div', { className: 'pmm-inner' },
           !draft && h(Hero),
           h('div', { className: 'pmm-mid' }, h('h2', null, library?.bound ? '管理项目知识库' : '从笔记打开思维导图'),
-            h('p', { className: 'pmm-sub', title: cwd }, `当前项目：${last(cwd)} · 只读，不改原文件`),
+            h('p', { className: 'pmm-sub', title: cwd }, `当前项目：${last(cwd)} · 改动前自动备份，AI 只读`),
             button(h(React.Fragment, null, glyph(folder), draft ? '更换文件夹' : '选择文件夹'),
               () => { setError(''); setPicking(true); }, draft ? 'outline' : 'primary', { disabled: busy || picking || !renderFactorySlot })),
           h('label', { className: 'pmm-label' }, '知识库文件夹'),
@@ -365,7 +437,7 @@ window.__ModuleLoader__.load({
               spellCheck: false, onChange: e => applyValue({ kind: 'text', text: e.target.value }) });
           }
           return h(MindCanvas, { tree: editor.value.tree, activeId: activeId || editor.value.tree.id, key: note.path,
-            onSelect: node => setActiveId(node.id), onRename, onAction });
+            onSelect: node => selectNode(node.id), onRename, onAction });
         }
         const data = preview?.data ?? note;
         const view = preview?.view ?? mode;
@@ -432,9 +504,14 @@ window.__ModuleLoader__.load({
           editing && editState && (editState.status === 'conflict' || editState.status === 'error') &&
             h('div', { className: 'pmm-error', role: 'alert' },
               h('span', null, `${editState.error || '保存失败'} 草稿仍保留在当前面板。`),
+              editState.status === 'error' &&
+                button('重试保存', () => void retrySave(), 'outline', { disabled: busy }),
+              editState.status === 'conflict' &&
+                button('用草稿重新保存（覆盖外部改动）', resolveConflict, 'outline',
+                  { disabled: busy, title: '会用当前面板里的草稿覆盖磁盘上的外部修改' }),
               button('重新载入', reloadEditor, 'outline', { disabled: busy })),
           !!library.files.length && h('div', { className: 'pmm-switch' },
-            selectFile('切换笔记', library.files, note?.path ?? library.main, file => openNote(file, 'map'), library.main, busy || editing),
+            selectFile('切换笔记', library.files, note?.path ?? library.main, file => openNote(file, 'auto'), library.main, busy || editing),
             h('div', { className: 'pmm-seg' }, ['map', 'text'].map((view, i) =>
               button(['导图', '正文'][i], () => { if (!editing) setMode(view); }, '', { key: view, 'aria-pressed': mode === view, disabled: !note || editing })))),
           h('div', { className: 'pmm-board' }, board()),

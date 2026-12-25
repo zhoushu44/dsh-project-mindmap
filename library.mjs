@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { constants, lstat, open, opendir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { parseNote } from './notes.mjs';
@@ -10,6 +11,10 @@ const SAFE_OPEN = (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 const noteName = /\.(?:md|markdown|txt)$/i;
 const skipped = new Set(['node_modules', '__pycache__', '$recycle.bin', 'system volume information']);
 const device = /^(?:con(?:in\$|out\$)?|prn|aux|nul|(?:com|lpt)[0-9¹²³]) *(?:\.|$)/i;
+const control = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+
+// 文件身份在读取/保存之间被替换或不再是普通文件，由上层按版本冲突处理。
+const conflictError = message => Object.assign(new Error(message), { code: 'CONFLICT' });
 
 // 扫描与直接读取使用同一组名称规则，路径只允许以 / 分隔。
 function allowed(name) {
@@ -18,7 +23,7 @@ function allowed(name) {
 }
 
 function ioError(error) {
-  if (!error.code) return error;
+  if (!error.code || error.code === 'CONFLICT') return error;
   if (error.code === 'ENOENT') return new Error('知识库目录或笔记不存在');
   if (['EACCES', 'EPERM'].includes(error.code)) return new Error('没有读取知识库目录或笔记的权限');
   return new Error('无法读取知识库目录或笔记');
@@ -99,7 +104,7 @@ async function readCheckedHandle(file, target, before, budget) {
   const info = await file.stat({ bigint: true });
   const actual = await realpath(target);
   if (!ordinaryFile(info) || info.dev !== before.dev || info.ino !== before.ino
-    || path.relative(target, actual)) throw new Error('笔记路径已变化或包含链接');
+    || path.relative(target, actual)) throw conflictError('笔记路径已变化或包含链接');
   const size = Number(info.size);
   if (size > MAX_BYTES) throw new Error('单篇笔记不能超过 1 MiB');
   if (budget) {
@@ -109,12 +114,12 @@ async function readCheckedHandle(file, target, before, budget) {
   const data = Buffer.alloc(size);
   for (let offset = 0; offset < size;) {
     const { bytesRead } = await file.read(data, offset, size - offset, offset);
-    if (!bytesRead) throw new Error('读取时笔记已变化，请重试');
+    if (!bytesRead) throw conflictError('读取时笔记已变化，请重试');
     offset += bytesRead;
   }
   const after = await file.stat({ bigint: true });
   if (after.size !== info.size || after.mtimeNs !== info.mtimeNs || !ordinaryFile(after)) {
-    throw new Error('读取时笔记已变化，请重试');
+    throw conflictError('读取时笔记已变化，请重试');
   }
   return { data, info, target: actual };
 }
@@ -122,7 +127,7 @@ async function readCheckedHandle(file, target, before, budget) {
 // 只接受内部已校验的绝对目标。保存时临时件和备份也用同一个有界读取器核对。
 export async function readCheckedFile(target, { budget, writable = false } = {}) {
   const before = await lstat(target, { bigint: true });
-  if (!ordinaryFile(before)) throw new Error('只能读取普通笔记文件，不允许链接');
+  if (!ordinaryFile(before)) throw conflictError('只能读取普通笔记文件，不支持目录或链接');
   if (before.size > MAX_BYTES) throw new Error('单篇笔记不能超过 1 MiB');
   // 可改名不等于可写。既检查只读位，也用不创建、不截断的打开方式核实实际权限。
   if (writable && !(before.mode & 0o222n)) throw new Error('笔记为只读，无法保存');
@@ -143,7 +148,7 @@ async function readBytes(base, relative, options) {
   for (const part of parts.slice(0, -1)) {
     dir = path.join(dir, part);
     const info = await lstat(dir);
-    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('不允许通过链接或非目录读取笔记');
+    if (!info.isDirectory() || info.isSymbolicLink()) throw conflictError('不允许通过链接或非目录读取笔记');
   }
   return readCheckedFile(path.join(base, relative), options);
 }
@@ -155,7 +160,10 @@ export async function readNoteBytes(root, relative, writable = false) {
 
 async function readParsed(base, relative, budget) {
   const { data } = await readBytes(base, relative, { budget });
-  return parseNote(data.toString('utf8'));
+  if (!isUtf8(data)) throw new Error('笔记不是 UTF-8 文本，无法读取');
+  const raw = data.toString('utf8');
+  if (control.test(raw)) throw new Error('笔记包含控制字符，不是可读的 UTF-8 文本');
+  return parseNote(raw);
 }
 
 export async function readNote(root, relative) {

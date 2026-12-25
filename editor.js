@@ -8,9 +8,19 @@ function loadDraft(cwd, path) {
     const raw = globalThis.localStorage?.getItem(draftKey(cwd, path));
     if (!raw) return null;
     const value = JSON.parse(raw);
-    if (!value || typeof value.revision !== 'string' || !value.value || typeof value.value.kind !== 'string') return null;
+    if (!value || typeof value.revision !== 'string' || !validDraft(value.value)) return null;
     return value;
   } catch { return null; }
+}
+
+// 本地存储可能被写坏或来自旧版本，恢复前先确认结构可用，避免面板白屏。
+function validDraft(value) {
+  if (!value || typeof value !== 'object') return false;
+  if (value.kind === 'map') {
+    return !!value.tree && typeof value.tree === 'object' && typeof value.tree.id === 'string'
+      && Array.isArray(value.tree.children);
+  }
+  return value.kind === 'text' && typeof value.text === 'string';
 }
 
 function saveDraft(cwd, path, revision, value) {

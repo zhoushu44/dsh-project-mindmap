@@ -1,5 +1,5 @@
 const mapHeading = /^ {0,3}#[ \t]+(metadata|svg(?:data)?|linkdata|textdata)[ \t]*$/i;
-const nodeId = /\^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}[ \t]*$/i;
+const nodeId = /\^(?:[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}|[\da-f]{32})[ \t]*$/i;
 const mapLink = /^\s*-\s*\[\[[^\[\]]+\]\]_\[/;
 
 function collectLinks(text, links) {
@@ -63,8 +63,9 @@ function parseMap(source) {
     }
   }
 
-  // 单独一个同名标题或代码块不足以判图，避免截断普通笔记。
-  if (sections.size < 2 && !hasMapNode && !hasMapTag(lines)) return null;
+  // 必须看到导图节点行（`^UID` 的正文行或 `- [[链接]]_[…]`）或 simplemindmap 标签；
+  // 普通笔记里恰好写了 `# metadata`、`# textdata` 两个标题不算导图。
+  if (!hasMapNode && !hasMapTag(lines)) return null;
   const note = { text: body.join('\n'), links: [...links], isMap: true };
   if (metadata) note.metadata = metadata;
   return note;
