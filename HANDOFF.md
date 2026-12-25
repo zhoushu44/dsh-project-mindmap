@@ -1,0 +1,62 @@
+# DSH 项目知识库 · 思维导图交接
+
+**目标**：DSH 右栏「开始 → 思维导图」把本机笔记文件夹挂成项目知识库。绑定后：人可以在面板里**编辑导图节点和笔记正文并自动保存**；同一文件夹多张导图时顶部**标签切换**；AI **只读**，每轮对话自动拿到主干（文本给前 2200 字摘要，导图给完整结构含双链），细节用 `project_kb` 自己查。
+
+**当前环境**：Windows；DSH Desktop `0.4.0-alpha.1`；插件 `dsh-project-mindmap` `1.1.0`，以 profile 依赖 `link:E:/360MoveData/Users/Administrator/Desktop/dsh知识库` + `bundles` 列表注册（本机 `~/.dsh/profiles/desktop/package.json` 可见）。请保留原目录，不要重复安装。目录名含中文和空格路径时注意加引号。
+
+## 已完成
+
+- 编辑与自动保存功能代码已落地：`autosave.js`（0.8 秒防抖 + 串行保存队列 + 冲突保留草稿）、`editor.js`（localStorage 草稿，按 `cwd\0path` 分键、绑文件版本）、`node-ops.js`（节点改名/增子/加同级/删除/上移下移）、`map-edit.mjs`（导图无损结构化写回）、`save-file.mjs`（版本校验 + 备份 + 保留 20 份 + 原子替换）。`knowledge.mjs` 新增 `edit`/`save` 两个面板方法；`panel.js`/`canvas.js` 加了编辑 UI、节点工具条、顶部导图标签、冲突提示与「重新载入」。
+- `client.js` 已重新生成（含 `createAutosave`、草稿键、`changeNode`），与当前 `panel.js` + 4 个插入源一致。
+- 文档本轮重写：[README.md](<E:/360MoveData/Users/Administrator/Desktop/dsh知识库/README.md>) 覆盖 这是什么 / 怎么用 / AI 怎么读 / 安全与备份 / 已知限制 / 格式与边界 / 安装开发结构；[HANDOFF.md](<E:/360MoveData/Users/Administrator/Desktop/dsh知识库/HANDOFF.md>) 即本文件。旧版文档里「插件只读原文件」的说法已全部改掉，改为「人可编辑、AI 只读」。
+- **本轮只改了两个 md 文件**，未动任何源码、未跑测试、未改 profile。
+
+**实测结果（父级统一执行）**：
+
+- 读了 `README.md`、`HANDOFF.md`、`package.json`、`index.mjs`、`knowledge.mjs`、`panel.js`、`locale/zh-CN.json`、`locale/en.json`、`cordis.patch.yml`、`library.mjs`、`store.mjs`、`map-edit.mjs`、`save-file.mjs`、`autosave.js`、`editor.js`、`node-ops.js`、`build.mjs`，并核对 `canvas.js` 键盘绑定与 `client.js` 内联结果。
+- 关键数字都有代码出处：`PREVIEW = 2200`、`MAP_PREVIEW = 8000`、`PAGE = 8000`、`delay = 800`、`KEEP = 20`、`MAX_FILES = 3000`、`MAX_ENTRIES = 30000`、`MAX_BYTES = 1 MiB`、`SEARCH_BYTES = 32 MiB`、`list` 每页 80、模型 `search` 默认 12 条、`links` 最多 30 条、节点 1000 / 32 层、标题 256 字符。
+- DSH Node v24.22.3 `node build.mjs` 退出 0，`node --check client.js` 退出 0。
+- 全量测试 `DSH_MINDMAP_SAMPLE=真实库 node --test --test-isolation=none *.test.mjs`：**tests 160 / pass 160 / fail 0**，退出 0（含 `map-edit` 11/11、`panel` 9/9、`save-file` 20/20、`real-edit` 1/1）。
+- `node build.mjs --pack` 退出 0，产出 `dsh-project-mindmap-1.1.0.tgz`，包内 16 个文件全是白名单（无测试、无真实笔记）。
+- `plugin_manager` `set_plugin` → `application: applied`，插件 `enabled`、`fiberPhase: active`。
+- AI 读取实测（临时 store 只读绑定真实库）：注入主干 991 字符整张导图结构、`main.links` 为解析后的库内路径（如 `文章/总览.md`），顺链接 `read` 成功读到 1634 字正文；`state.maps` 返回 3 张导图。
+- **NOT RUN**：桌面端编辑 UI 现场截图验收（用户当前正在该窗口里做别的会话，未去点它）。
+
+## 未完成
+
+1. **桌面端编辑 UI 未现场目视验收**：三张旧截图（[开始入口](<E:/360MoveData/Users/Administrator/Desktop/dsh知识库/DSH-开始入口.png>)、[思维导图](<E:/360MoveData/Users/Administrator/Desktop/dsh知识库/DSH-思维导图.png>)、[技能分支](<E:/360MoveData/Users/Administrator/Desktop/dsh知识库/DSH-技能分支.png>)）仍是 1.0.0 只读阶段。编辑链路（双击改名 → 保存 → 备份出现 → 冲突提示 → 草稿恢复 → 标签切图）目前由 `panel.test` 9 条 + `real-edit` 1 条覆盖，桌面端点击验收 NOT RUN（当时用户正在该窗口的其他会话里工作，未去操作窗口）。
+2. **后端插件模块是否在运行中的宿主里已换新未证实**：`set_plugin` 返回 `applied` 且 fiber 为 active，但 Node ESM 模块缓存可能让 `index.mjs`/`knowledge.mjs` 仍是旧代码。若刷新窗口后面板没有「编辑」按钮或标签，退出并重开一次 DSH 即可加载新后端。
+3. **Windows ACL 行为未现场验证**：文档按代码如实写了「新文件继承目录 ACL、不保留原文件专属 ACL/ADS/扩展属性」，但没有在真机带自定义 ACL/ADS 的笔记上实测。
+
+## 下一步
+
+1. 刷新窗口（Ctrl+R）或退出重开 DSH，在目标项目真实会话里走一遍编辑，步骤见 README「怎么用」。
+2. 重拍编辑态截图替换旧图（右键顶部标签、节点工具条、保存状态）。
+3. 找含富文本（加粗/斜体/超链接）的 SimpleMindMap 导图，确认「含不支持的格式，暂不能编辑」能被拒绝而不是写坏原文件。
+4. 把两张图（`拼多多软件.md`、`运营.md`）之外新增的导出文件当成第三张标签测一遍切图。
+
+## 踩过的坑
+
+- **浏览器要求配对**，拿不到凭据，现场一律走桌面端；不要假设浏览器能直接连。
+- **目录是本地 link**，安装器不接受空字符串包源；更新后要用 `set_plugin` 对实际 entryId 重新应用再复验。只改 `cordis.patch.yml` 注释不触发热重载；bundle 的 `bundles` 列表变更要重启 DSH。
+- **分支展开按钮** 是 Windows `ExpandCollapsePattern`，不是 `InvokePattern`；自动化时别按 Invoke 找。
+- **「选为主干」不保存绑定**：它只更新候选，必须再点「绑定到当前项目」。面板 header 的「编辑」是进入编辑模式，不是保存。
+- **保存冲突不是异常路径**：`CONFLICT` 会保留草稿并把状态挂成 `conflict`，此时 `leaveEdit()` 返回 false，切换笔记/标签/搜索都会被挡住。改这块逻辑时别把 `dirty` 判断删掉，否则会丢改动。
+- **导图写回是「按元数据校验后局部重写」**：`writeMap` 会先整图校验（UID、层级、textdata/linkdata 对应关系、无损往返），任何一项不满足就抛错、整次保存失败。不要为了「能存」去绕过校验或降级写出。
+- **备份目录不能和知识库重叠**（`backupGroup` 会检查）；备份清理只删能重新核对字节且身份一致的 `.bak`，被占用或变成链接时留下不删，不影响已提交的保存。
+- **测试要带 `--test-isolation=none`**，否则进程隔离下用例行为不同；`panel.test.mjs` 可用 `$env:DSH_MINDMAP_SAMPLE` 指向含双链的样例目录，该用例只允许 `state`/`inspect`/`preview`，不读写实际绑定。
+- **实机验收时用户正在操作同一窗口**：之前截图后为页脚补了 64px 避开诊断悬浮按钮，也没重拍；后续不要抢用户窗口。
+- Node 必须 ≥ 24.15.0，系统 Node 可能太旧，用 DSH 自带运行时（见下方命令）。
+
+## 开发命令
+
+在源码根目录用 PowerShell 跑。前端改 `panel.js` 和 `canvas.js`（以及被内联的 `autosave.js`、`editor.js`、`node-ops.js`），**不要直接改 `client.js`**。打包需要系统 `tar`。
+
+```powershell
+$node = "$env:USERPROFILE\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe"
+& $node build.mjs
+& $node --test --test-isolation=none '*.test.mjs'
+& $node build.mjs --pack
+```
+
+可选：`$env:DSH_MINDMAP_SAMPLE` 设为含双链笔记的目录绝对路径后再跑 `& $node --test --test-isolation=none panel.test.mjs`。

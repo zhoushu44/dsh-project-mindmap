@@ -1,0 +1,39 @@
+{
+  "name": "dsh-project-mindmap",
+  "version": "1.1.0",
+  "description": "在 DSH 右侧「开始」打开思维导图，按项目绑定本机笔记文件夹。绑定后，你可以编辑导图节点和笔记，改动会自动保存。AI 只读。",
+  "type": "module",
+  "main": "./index.mjs",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./index.mjs",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "index.mjs", "knowledge.mjs", "library.mjs", "links.mjs", "notes.mjs", "store.mjs", "tree.mjs",
+    "map-edit.mjs", "save-file.mjs",
+    "client.js", "cordis.patch.yml", "icon.svg", "locale/zh-CN.json", "locale/en.json", "README.md"
+  ],
+  "engines": { "dsh": "^0.4.0-alpha.1", "node": ">=24.15.0" },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node build.mjs && node --test --test-isolation=none *.test.mjs",
+    "bundle": "node build.mjs --pack"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-connection", "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session", "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-workspace", "@deepseek-ai/dsh-host-directory-picker-auto"
+      ]
+    }
+  }
+}
