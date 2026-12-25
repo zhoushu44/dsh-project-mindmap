@@ -41,6 +41,7 @@ export function apply(ctx, config = {}) {
   const backupDir = config.backupDir ?? path.join(home, 'data', 'project-mindmap', 'backups');
   const kb = createKnowledge(createStore(dir), { backupDir });
   const snapshots = new WeakMap();
+  const warned = new Map();
   const versions = new Map();
   const identity = cwd => process.platform === 'win32' ? path.resolve(cwd).toLowerCase() : path.resolve(cwd);
   const version = cwd => versions.get(identity(cwd)) ?? 0;
@@ -86,7 +87,15 @@ export function apply(ctx, config = {}) {
         const revision = version(cwd);
         const text = await kb.context(cwd);
         if (text && !signal?.aborted) snapshots.set(session, { cwd, revision, text });
-      } catch { /* 远程会话、资料离线或绑定损坏时不影响正常对话。 */ }
+      } catch (error) {
+        // 远程会话、资料离线或绑定损坏时不影响正常对话，但同一问题每个会话提醒一次，方便排查。
+        if (warned.size > 200) warned.clear();
+        const key = `${agent.session?.id ?? 'unknown'}:${error?.message ?? error}`;
+        if (!warned.has(key)) {
+          warned.set(key, true);
+          try { ctx.logger?.warn?.(`project-mindmap: 未注入知识库主干（${error?.message ?? error}）`); } catch { /* 日志失败不影响对话 */ }
+        }
+      }
     }
     return next();
   }, { global: true });

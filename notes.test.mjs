@@ -168,3 +168,21 @@ test('普通 Markdown 在代码块内示范导图小节时不截断正文', () =
   const text = '---\ntitle: simplemindmap\n---\n介绍\n```md\n# linkdata\n# textdata\n```\n结语';
   assert.deepEqual(parseNote(text), { text, links: [], isMap: false });
 });
+
+test('只有 metadata 代码块、没有 UID 行和 simplemindmap 标签的导图仍判图', () => {
+  for (const metadata of ['1', '任意字符串']) {
+    const raw = ['# metadata', '```metadata', metadata, '```', '# textdata', '根节点'].join('\n');
+    assert.deepEqual(parseNote(raw), { text: '# textdata\n根节点', links: [], isMap: true, metadata }, metadata);
+  }
+});
+
+test('只有 # metadata 与 # textdata 两个空标题的普通笔记不误判为导图', () => {
+  for (const body of ['普通正文', '含 [[入口]] 的双链']) {
+    const text = ['# metadata', '# textdata', body].join('\n');
+    const note = parseNote(text);
+    assert.equal(note.isMap, false, body);
+    assert.equal(note.text, text);
+    assert.equal(Object.hasOwn(note, 'metadata'), false);
+    assert.deepEqual(note.links, body.includes('[[入口]]') ? ['入口'] : []);
+  }
+});

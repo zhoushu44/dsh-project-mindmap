@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { createKnowledge } from './knowledge.mjs';
@@ -36,6 +36,8 @@ async function fixture(t, files = {}) {
   return {
     root,
     backupDir,
+    cwd,
+    api,
     panel: (method, params = {}, signal) => api.panel(cwd, method, params, signal),
     tool: async args => JSON.parse(await api.tool(cwd, args)),
     context: () => api.context(cwd),
@@ -233,4 +235,77 @@ test('提交完成后请求再取消也返回新版本，不留下客户端看�
   } finally {
     injected.mock.restore();
   }
+});
+
+test('AI 工具 links 返回超长双链目标的完整库内路径，不截断到 180 字符', async t => {
+  const dirs = Array.from({ length: 5 }, (_, i) => `层${i + 1}${'长'.repeat(40)}`);
+  const longTarget = `${dirs.join('/')}/目标笔记.md`;
+  assert.ok(longTarget.length > 180, `路径过短：${longTarget.length}`);
+  assert.ok(longTarget.length >= 200 && longTarget.length <= 230, `路径长度 ${longTarget.length}`);
+  const { root, panel, tool } = await fixture(t, {
+    [main]: `入口：[[${longTarget}]]\n`,
+    [longTarget]: '目标正文',
+  });
+  await panel('bind', { root, main });
+  const mainResult = await tool({ action: 'main' });
+  assert.deepEqual(mainResult.links, [longTarget]);
+  assert.equal(mainResult.links[0].length, longTarget.length);
+  assert.notEqual(mainResult.links[0].length, 180);
+  assert.ok(mainResult.text.includes(`[[${longTarget}]]`));
+  const readResult = await tool({ action: 'read', path: main });
+  assert.deepEqual(readResult.links, [longTarget]);
+  assert.equal(readResult.links[0].length, longTarget.length);
+});
+
+test('导图主干超过 8000 字符时按行截断，不留半截双链且 excerpt 内双链都是库内文件', async t => {
+  const nodes = Array.from({ length: 40 }, (_, i) => {
+    const name = `条目${i + 1}`;
+    return { name, target: `章/${name}.md`, line: `节点${i + 1}${'长'.repeat(238)} [[章/${name}.md|${name}]]` };
+  });
+  const map = [
+    '# metadata', '```metadata', '1', '```',
+    '# linkdata', ...nodes.map(node => `- [[${node.target}]]_[${node.name}]`),
+    '# textdata', ...nodes.map(node => node.line),
+  ].join('\n');
+  const files = { [main]: map };
+  for (const node of nodes) files[node.target] = '目标正文';
+  const { root, panel, context } = await fixture(t, files);
+  await panel('bind', { root, main });
+  const prompt = await context();
+  const value = JSON.parse(prompt.slice(prompt.indexOf('\n') + 1));
+  assert.equal(value.main, main);
+  assert.equal(value.truncated, true);
+  assert.ok(value.excerpt.length <= 8000, `excerpt 超出 8000：${value.excerpt.length}`);
+  assert.doesNotMatch(value.excerpt, /\[\[[^\[\]]*$/);
+  assert.doesNotMatch(value.excerpt, /→\s*$/);
+  const linked = [...value.excerpt.matchAll(/→ \[\[([^\[\]]+)\]\]/g)].map(match => match[1]);
+  assert.ok(linked.length > 0, '截断后应仍保留完整双链行');
+  for (const path of linked) assert.ok(Object.hasOwn(files, path), `excerpt 中出现库外目标：${path}`);
+});
+
+test('提交前 guard 抛错（模拟解绑或换库）时不写盘、不留备份临时件，之后仍可保存', async t => {
+  const original = '原始内容\n';
+  const { root, backupDir, cwd, api, panel } = await fixture(t, { [main]: original });
+  await panel('bind', { root, main });
+  const opened = await panel('edit', { path: main });
+  assert.equal(opened.kind, 'text');
+  const guard = () => {
+    const error = new Error('知识库绑定已变化，保存已取消。');
+    error.code = 'CHANGED';
+    throw error;
+  };
+  await assert.rejects(
+    api.panel(cwd, 'save', { path: main, revision: opened.revision, kind: 'text', text: '新内容' },
+      undefined, guard),
+    error => error instanceof Error && error.code === 'CHANGED' && /知识库绑定已变化/.test(error.message));
+  assert.equal(await readFile(join(root, main), 'utf8'), original);
+  assert.deepEqual(await readdir(root), [main]);
+  const leftovers = await readdir(backupDir, { recursive: true }).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  assert.deepEqual(leftovers.filter(name => name.includes('.bak') || name.includes('.dsh-')), []);
+  const saved = await panel('save', { path: main, revision: opened.revision, kind: 'text', text: '新内容' });
+  assert.equal(await readFile(join(root, main), 'utf8'), '新内容');
+  assert.notEqual(saved.revision, opened.revision);
 });

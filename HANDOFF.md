@@ -16,7 +16,7 @@
 - 读了 `README.md`、`HANDOFF.md`、`package.json`、`index.mjs`、`knowledge.mjs`、`panel.js`、`locale/zh.json`、`locale/en.json`、`cordis.patch.yml`、`library.mjs`、`store.mjs`、`map-edit.mjs`、`save-file.mjs`、`autosave.js`、`editor.js`、`node-ops.js`、`build.mjs`，并核对 `canvas.js` 键盘绑定与 `client.js` 内联结果。
 - 关键数字都有代码出处：`PREVIEW = 2200`、`MAP_PREVIEW = 8000`、`PAGE = 8000`、`delay = 800`、`KEEP = 20`、`MAX_FILES = 3000`、`MAX_ENTRIES = 30000`、`MAX_BYTES = 1 MiB`、`SEARCH_BYTES = 32 MiB`、`list` 每页 80、模型 `search` 默认 12 条、`links` 最多 30 条、节点 1000 / 32 层、标题 256 字符。
 - DSH Node v24.22.3 `node build.mjs` 退出 0，`node --check client.js` 退出 0。
-- 全量测试 `DSH_MINDMAP_SAMPLE=真实库 node --test --test-isolation=none *.test.mjs`：**tests 172 / pass 172 / fail 0**，退出 0（含 `map-edit` 17/17、`panel` 9/9、`knowledge` 12+、`save-file` 21+、`real-edit` 1/1）。
+- 全量测试 `DSH_MINDMAP_SAMPLE=真实库 node --test --test-isolation=none *.test.mjs`：**tests 177 / pass 177 / fail 0**，退出 0（含 `map-edit` 17/17、`panel` 9/9、`knowledge` 14、`notes` 21、`save-file` 21+、`real-edit` 1/1）。
 - `node build.mjs --pack` 退出 0，产出 `dsh-project-mindmap-1.1.1.tgz`，包内 16 个文件全是白名单（无测试、无真实笔记）。
 - `plugin_manager` `set_plugin` → `application: applied`，插件 `enabled`、`fiberPhase: active`。
 - AI 读取实测（临时 store 只读绑定真实库）：注入主干 991 字符整张导图结构、`main.links` 为解析后的库内路径（如 `文章/总览.md`），顺链接 `read` 成功读到 1634 字正文；`state.maps` 返回 3 张导图。

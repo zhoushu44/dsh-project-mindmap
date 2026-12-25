@@ -51,7 +51,6 @@ function parseMap(source) {
       section = heading[1].toLowerCase();
       sections.add(section);
     }
-    if (section === 'metadata' && !heading && !metadata) metadata = line.trim();
     if (section === 'linkdata') {
       if (mapLink.test(line)) hasMapNode = true;
       collectLinks(line, links);
