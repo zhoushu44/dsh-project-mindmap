@@ -2,7 +2,7 @@
 
 **目标**：DSH 右栏「开始 → 思维导图」把本机笔记文件夹挂成项目知识库。绑定后：人可以在面板里**编辑导图节点和笔记正文并自动保存**；同一文件夹多张导图时顶部**标签切换**；AI **只读**，每轮对话自动拿到主干（文本给前 2200 字摘要，导图给完整结构含双链），细节用 `project_kb` 自己查。
 
-**当前环境**：Windows；DSH Desktop `0.4.0-alpha.1`；插件 `dsh-project-mindmap` `1.1.1`，以 profile 依赖 `link:E:/360MoveData/Users/Administrator/Desktop/dsh知识库` + `bundles` 列表注册（本机 `~/.dsh/profiles/desktop/package.json` 可见）。请保留原目录，不要重复安装。目录名含中文和空格路径时注意加引号。
+**当前环境**：Windows；DSH Desktop `0.4.0-alpha.1`；插件 `dsh-project-mindmap` `1.2.0`，以 profile 依赖 `link:E:/360MoveData/Users/Administrator/Desktop/dsh知识库` + `bundles` 列表注册（本机 `~/.dsh/profiles/desktop/package.json` 可见）。请保留原目录，不要重复安装。目录名含中文和空格路径时注意加引号。
 
 ## 已完成
 
@@ -17,12 +17,20 @@
 - 关键数字都有代码出处：`PREVIEW = 2200`、`MAP_PREVIEW = 8000`、`PAGE = 8000`、`delay = 800`、`KEEP = 20`、`MAX_FILES = 3000`、`MAX_ENTRIES = 30000`、`MAX_BYTES = 1 MiB`、`SEARCH_BYTES = 32 MiB`、`list` 每页 80、模型 `search` 默认 12 条、`links` 最多 30 条、节点 1000 / 32 层、标题 256 字符。
 - DSH Node v24.22.3 `node build.mjs` 退出 0，`node --check client.js` 退出 0。
 - 全量测试 `DSH_MINDMAP_SAMPLE=真实库 node --test --test-isolation=none *.test.mjs`：**tests 177 / pass 177 / fail 0**，退出 0（含 `map-edit` 17/17、`panel` 9/9、`knowledge` 14、`notes` 21、`save-file` 21+、`real-edit` 1/1）。
-- `node build.mjs --pack` 退出 0，产出 `dsh-project-mindmap-1.1.1.tgz`，包内 16 个文件全是白名单（无测试、无真实笔记）。
+- `node build.mjs --pack` 退出 0，产出 `dsh-project-mindmap-1.2.0.tgz`，包内 16 个文件全是白名单（无测试、无真实笔记）。
 - `plugin_manager` `set_plugin` → `application: applied`，插件 `enabled`、`fiberPhase: active`。
 - AI 读取实测（临时 store 只读绑定真实库）：注入主干 991 字符整张导图结构、`main.links` 为解析后的库内路径（如 `文章/总览.md`），顺链接 `read` 成功读到 1634 字正文；`state.maps` 返回 3 张导图。
 - **NOT RUN**：桌面端编辑 UI 现场截图验收（用户当前正在该窗口里做别的会话，未去点它）；本轮新增的界面修复（详见下）没补专门的 vm 用例，靠原有 panel 9 条 + 代码复核。
 
 ## 逻辑复查与修复
+
+## AI 写入与技能学习（1.2.0）
+
+- 新增 `project_kb_write` 工具：`create` 新建笔记（只创建不覆盖）、`append` 追加到文本笔记、`link` 在主干导图加指向笔记的节点（linkdata 同步、新增 link 仅内部路径开启）。
+- 新增 `project_kb_learn` 工具：把做法写成 `~/.dsh/skills/<kebab>/SKILL.md`（标准 frontmatter，重名不覆盖）；DSH 监听技能目录，写完下一轮生效。
+- 两个工具都通过 `ctx.userQuestions.ask({ intent: { kind: 'approval' } })` 弹官方确认卡；拒绝、空答案、子智能体调用都直接失败不写。`inject` 因此多了 `userQuestions`。
+- 新模块 `skills.mjs`（已进 `files`）；`save-file.mjs` 新增 `createNote`，`library.mjs` 新增 `resolveNewPath`，`map-edit.mjs` 的 `writeMap` 增加 `{ allowNewLinks }` 选项（默认关闭，面板保存仍拒绝客户端伪造 link）。
+- 测试：`skills.test.mjs` 4 条 + `host.test.mjs` 新增 2 条（写入需同意、技能需同意）；全量 183/183 通过。
 
 五路只读复查（导图写回 / 保存备份 / 权限与 AI 读取 / 前端交互 / 打包配置）发现的问题，已修：
 

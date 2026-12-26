@@ -153,6 +153,23 @@ async function readBytes(base, relative, options) {
   return readCheckedFile(path.join(base, relative), options);
 }
 
+// 只校验库内相对路径并解析目标，不碰磁盘内容；供新建笔记用。
+export async function resolveNewPath(root, relative) {
+  const base = await checkDirectory(localDirectory(root)).catch(error => { throw ioError(error); });
+  const parts = typeof relative === 'string' ? relative.split('/') : [];
+  if (!parts.length || !parts.every(allowed) || !noteName.test(parts.at(-1))) {
+    throw new Error('请使用库内非隐藏的相对 .md、.markdown 或 .txt 路径，以 / 分隔');
+  }
+  let dir = base;
+  for (const part of parts.slice(0, -1)) {
+    dir = path.join(dir, part);
+    const info = await lstat(dir).catch(() => null);
+    if (!info) throw new Error('目标文件夹不存在，请先在已有目录里新建笔记');
+    if (!info.isDirectory() || info.isSymbolicLink()) throw conflictError('不允许通过链接或非目录写入笔记');
+  }
+  return { base, dir, target: path.join(base, relative) };
+}
+
 export async function readNoteBytes(root, relative, writable = false) {
   const base = await checkDirectory(localDirectory(root));
   return { base, ...await readBytes(base, relative, { writable }) };

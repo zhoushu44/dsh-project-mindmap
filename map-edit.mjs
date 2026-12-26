@@ -176,6 +176,7 @@ function sections(raw) {
   return {
     meta: meta[1], texts: blocks.get('textdata'), links: blocks.get('linkdata'),
     textHeadingEnd: headingEnds.get('textdata') ?? -1,
+    linkHeadingEnd: headingEnds.get('linkdata') ?? -1,
   };
 }
 
@@ -209,7 +210,7 @@ const imageRow = /^([ \t]*-[ \t]+)!\[\[[^\[\]]+\]\]_\[[^\[\]]+\][ \t]*$/;
 const externalRef = ref => /^[a-z][a-z0-9+.-]*:/i.test(ref) || ref.startsWith('#');
 
 function readMap(raw, expected) {
-  const { meta, texts, links, textHeadingEnd } = sections(raw);
+  const { meta, texts, links, textHeadingEnd, linkHeadingEnd } = sections(raw);
   const metadata = meta.text.trim();
   check(parseNote(raw).metadata === metadata, '展示与编辑读取的 metadata 不一致');
   const doc = decodeMap(metadata);
@@ -268,7 +269,7 @@ function readMap(raw, expected) {
   const tree = visit(doc.root, undefined, 1);
   if (hasTextIndex) check(groups.length === records.size, 'textdata 有多余的节点');
   for (const [target] of linkTargets) check(usedLinks.has(target), 'linkdata 有多余的链接');
-  return { doc, tree, records, meta, metadata, texts, links, groups, textHeadingEnd };
+  return { doc, tree, records, meta, metadata, texts, links, groups, textHeadingEnd, linkHeadingEnd };
 }
 
 /** 只返回完整、可校验的树。不把展示层降级、裁剪过的节点用作编辑底稿。 */
@@ -295,8 +296,8 @@ function replaceGroups(raw, groups, lines) {
   return { start, end, text };
 }
 
-// 只保留仍在使用的链接行；外部链接与图片行原样保留。
-function pruneLinks(raw, rows, used) {
+// 只保留仍在使用的链接行；外部链接与图片行原样保留；新增的链接行追加到末尾。
+function rewriteLinks(raw, rows, used, added, headingEnd) {
   const kept = [];
   for (const row of rows) {
     if (imageRow.test(row.text)) { kept.push(row); continue; }
@@ -304,29 +305,40 @@ function pruneLinks(raw, rows, used) {
     if (!match) continue;
     if (externalRef(match[2]) || used.has(match[2])) kept.push(row);
   }
-  if (kept.length === rows.length) return null;
+  if (!added.length && kept.length === rows.length) return null;
   const eol = eolOf(raw);
+  const extra = added.map(text => `- [[${text}]]_[${text}]`);
+  if (!rows.length) {
+    check(headingEnd >= 0, '缺少 # linkdata 节');
+    return { start: headingEnd, end: headingEnd, text: extra.map(line => eol + line).join('') };
+  }
   const start = rows[0].start, end = rows.at(-1).end;
-  if (!kept.length) return { start: start - eol.length, end, text: '' };
+  if (!kept.length && !extra.length) return { start: start - eol.length, end, text: '' };
+  if (!kept.length) return { start, end, text: extra.join(eol) };
   let text = kept[0].text;
   for (let i = 1; i < kept.length; i++) {
     const prev = rows.indexOf(kept[i - 1]), cur = rows.indexOf(kept[i]);
     text += (cur === prev + 1 ? raw.slice(rows[prev].end, rows[cur].start) : eol) + kept[i].text;
   }
+  for (const line of extra) text += eol + line;
   return { start, end, text };
 }
 
-/** 客户端只能提交结构和显示名。已解析为库内路径的 link 和 locked 都不是写入依据。 */
-export function writeMap(raw, tree) {
-  const { doc, records, meta, metadata, links, groups, textHeadingEnd } = readMap(raw);
+/**
+ * 客户端只能提交结构和显示名。已解析为库内路径的 link 和 locked 都不是写入依据。
+ * `allowNewLinks` 仅供宿主内部写入路径使用（AI 新建指向笔记的节点），默认关闭，
+ * 保证普通面板保存时客户端伪造的 link 不会写进文件。
+ */
+export function writeMap(raw, tree, { allowNewLinks = false } = {}) {
+  const { doc, records, meta, metadata, links, groups, textHeadingEnd, linkHeadingEnd } = readMap(raw);
   // 某些导出按层级缩进正文；保持同一风格，新增节点按目标层级计算缩进。
   const indentStep = [2, 3, 4].find(step => [...records.values()]
     .every(record => record.textLead.length === step * (record.depth - 1))) ?? null;
   check(tree?.id === doc.root.data.uid, '不能更换根节点');
-  const seen = new Set(), nextTexts = [], used = new Set();
+  const seen = new Set(), nextTexts = [], used = new Set(), addedLinks = [];
   const eol = eolOf(raw);
   function apply(node, parent, depth, parentLead = '') {
-    const { id, title, children } = node ?? {};
+    const { id, title, link, children } = node ?? {};
     const key = nodeKey(id, children, depth, seen);
     seen.add(key);
     check(Object.keys(node).every(k => fields.has(k)), '提交的节点含不允许的字段');
@@ -335,11 +347,20 @@ export function writeMap(raw, tree) {
     check(!old || old.parent === parent, '仅支持同级节点调整顺序');
     const changed = title !== old?.title;
     if (changed) checkTitle(title, old?.link);
+    if (!old && allowNewLinks && link !== undefined) {
+      check(typeof link === 'string' && internal.test(link) && link.trim() === link,
+        '新增节点的链接不是可识别的库内路径');
+      check(!/[\[\]]/.test(title), '关联节点标题不能含半角方括号');
+    }
     check(!old?.locked || !changed, '不能改名已锁定或含格式的节点');
     const source = old?.source ?? {
       data: { text: '', uid: id, expand: true, richText: true, isActive: false }, children: [],
     };
-    if (changed) {
+    if (!old && allowNewLinks && link !== undefined) {
+      const safe = title.replace(/[&<>"']/g, c => escape[c]);
+      source.data.text = `<p><a href="${link.replace(/[&<>"']/g, c => escape[c])}">${safe}</a></p>`;
+      if (!addedLinks.includes(link)) addedLinks.push(link);
+    } else if (changed) {
       const safe = title.replace(/[&<>"']/g, c => escape[c]);
       source.data.text = old ? old.open + safe + old.close : `<p>${safe}</p>`;
     }
@@ -363,7 +384,7 @@ export function writeMap(raw, tree) {
   const edits = [
     { ...meta, text: meta.text.replace(metadata, encoded) },
     textEdit,
-    pruneLinks(raw, links, used),
+    rewriteLinks(raw, links, used, addedLinks, linkHeadingEnd),
   ].filter(Boolean).sort((a, b) => b.start - a.start);
   let result = raw;
   for (const { start, end, text } of edits) result = result.slice(0, start) + text + result.slice(end);

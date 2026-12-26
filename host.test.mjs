@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
 import { apply } from './index.mjs';
+import { encodeMap } from './tree.mjs';
 
 const main = '中文资料.md';
 const path = '步骤.md';
@@ -54,7 +56,9 @@ async function fixture(t) {
   const b = makeAgent('b', otherCwd, { cwd });
   const remote = makeAgent('remote', cwd);
   const signal = new AbortController().signal;
-  let tool, entry, preStep, handler;
+  let tool, writeTool, learnTool, entry, preStep, handler;
+  const asked = [];
+  let answerChoice = '允许这次写入';
   const ctx = {
     sessions,
     get: name => name === 'sessionController' ? {
@@ -71,10 +75,27 @@ async function fixture(t) {
       host: session => session === remote.session ? { id: 'remote', cwd } : undefined,
     },
     tools: { register(definition) {
-      assert.equal(tool, undefined, '只注册一个只读模型工具');
-      tool = definition;
+      if (definition.name === 'project_kb') {
+        assert.equal(tool, undefined, '只注册一个只读模型工具');
+        tool = definition;
+      } else if (definition.name === 'project_kb_write') {
+        assert.equal(writeTool, undefined, '只注册一个写入工具');
+        writeTool = definition;
+      } else if (definition.name === 'project_kb_learn') {
+        assert.equal(learnTool, undefined, '只注册一个技能工具');
+        learnTool = definition;
+      } else assert.fail(`未预期的工具 ${definition.name}`);
       return () => {};
     } },
+    userQuestions: {
+      async ask(request) {
+        asked.push(request);
+        if (answerChoice === 'throw') throw Object.assign(new Error('没有确认界面'), { code: 'NO_PROVIDER' });
+        return answerChoice === null
+          ? { answers: [{ id: request.questions[0].id, selected: [] }] }
+          : { answers: [{ id: request.questions[0].id, selected: [answerChoice] }] };
+      },
+    },
     systemPrompt: { context(definition) {
       assert.equal(entry, undefined, '只注册一项动态上下文');
       entry = definition;
@@ -95,8 +116,11 @@ async function fixture(t) {
       } } } });
     },
   };
-  await apply(ctx, { storeDir, backupDir });
+  const skillDir = join(tmp, '技能');
+  await apply(ctx, { storeDir, backupDir, skillDir });
   assert.equal(tool?.name, 'project_kb');
+  assert.equal(writeTool?.name, 'project_kb_write');
+  assert.equal(learnTool?.name, 'project_kb_learn');
   assert.equal(entry?.name, 'project-mindmap:main');
   assert.equal(entry.order, 220);
   assert.equal(entry.interpolate, false);
@@ -125,6 +149,12 @@ async function fixture(t) {
     assert.deepEqual(tool.output.render({ action, ...args }, text), [{ type: 'text', text }]);
     return text;
   }
+  async function aiWrite(agent, args) {
+    const text = await writeTool.execute(args, { agent, signal });
+    assert.equal(typeof text, 'string');
+    assert.deepEqual(writeTool.output.render(args, text), [{ type: 'text', text }]);
+    return JSON.parse(text);
+  }
   async function context(agent) {
     let calls = 0;
     const result = await preStep({ agent, signal }, async () => {
@@ -137,7 +167,14 @@ async function fixture(t) {
     assert.equal(typeof text, 'string', '提交前的上下文刷新必须同步返回字符串');
     return text;
   }
-  return { a, child, b, remote, directory, otherCwd, root, otherRoot, backupDir, context, invoke, ok, denied, rpc };
+  async function learn(agent, args) {
+    const text = await learnTool.execute(args, { agent, signal });
+    assert.equal(typeof text, 'string');
+    return JSON.parse(text);
+  }
+  return { a, child, b, remote, directory, otherCwd, root, otherRoot, backupDir, skillDir,
+    context, invoke, aiWrite, learn, ok, denied, rpc, asked,
+    setAnswer: choice => { answerChoice = choice; } };
 }
 
 test('仅 owner 可操作；预览提名同名主文件，但不创建绑定或注入内容', async t => {
@@ -352,4 +389,78 @@ test('另一会话解绑时，尚未返回的面板读取不得再交付旧库�
     fs.open = original;
     syncBuiltinESMExports();
   }
+});
+
+test('AI 写入需用户同意：拒绝不写盘，同意后新建笔记并可在主干加链接节点', async t => {
+  const { a, root, backupDir, ok, denied, aiWrite, asked, setAnswer, invoke } = await fixture(t);
+  await ok(a, 'bind', { root, main });
+  await mkdir(join(root, '综述'), { recursive: true });
+
+  // 1. 用户拒绝：一次都不写，且把拒绝如实抛给模型。
+  setAnswer('拒绝');
+  await assert.rejects(aiWrite(a, { action: 'create', path: '综述/新笔记.md', text: '# 新\n' }),
+    /用户拒绝/);
+  await assert.rejects(access(join(root, '综述', '新笔记.md')), /ENOENT/);
+
+  // 2. 无人应答（空 selected）同样不写。
+  setAnswer(null);
+  await assert.rejects(aiWrite(a, { action: 'create', path: '综述/新笔记.md', text: '# 新\n' }), /用户拒绝/);
+  await assert.rejects(access(join(root, '综述', '新笔记.md')), /ENOENT/);
+
+  // 3. 同意后新建成功，内容与请求一致，且真写进了库。
+  setAnswer('允许这次写入');
+  const created = await aiWrite(a, { action: 'create', path: '综述/新笔记.md', text: '# 新笔记\n正文\n' });
+  assert.equal(created.ok, true);
+  assert.equal(created.path, '综述/新笔记.md');
+  assert.equal(await readFile(join(root, '综述', '新笔记.md'), 'utf8'), '# 新笔记\n正文\n');
+  assert.ok(asked.length >= 3 && asked.at(-1).questions[0].intent.kind === 'approval');
+
+  // 4. 覆盖同名笔记必须拒绝（不能借 create 覆盖原文）。
+  await assert.rejects(aiWrite(a, { action: 'create', path: '综述/新笔记.md', text: 'x' }), /同名笔记已存在/);
+
+  // 5. 在主干导图加一个指向新笔记的节点，保存后能读回，且备份落在独立目录。
+  await writeFile(join(root, '图.md'), [
+    '# metadata', '```metadata', encodeMap({ layout: 'logicalStructure', root: {
+      data: { text: '<p>中心</p>', uid: randomUUID(), richText: true, expand: true, isActive: false }, children: [],
+    } }), '```', '# linkdata', '# textdata', '', '',
+  ].join('\n'));
+  await ok(a, 'bind', { root, main: '图.md' });
+  const linked = await aiWrite(a, { action: 'link', path: '综述/新笔记.md', title: '新笔记入口' });
+  assert.equal(linked.ok, true);
+  assert.equal(linked.main, '图.md');
+  assert.ok(isAbsolute(linked.backup) && resolve(linked.backup).startsWith(backupDir + sep));
+  const read = JSON.parse(await invoke(a, 'main'));
+  assert.match(read.text, /新笔记入口 → \[\[综述\/新笔记\.md\]\]/);
+
+  // 6. append 只往已有文本笔记末尾加，导图会被拒绝。
+  await writeFile(join(root, '记录.md'), '第一行\n');
+  await ok(a, 'bind', { root, main: '记录.md' });
+  const appended = await aiWrite(a, { action: 'append', path: '记录.md', text: '第二行\n' });
+  assert.equal(appended.ok, true);
+  assert.equal(await readFile(join(root, '记录.md'), 'utf8'), '第一行\n第二行\n');
+  await assert.rejects(aiWrite(a, { action: 'append', path: '图.md', text: 'x' }), /思维导图/);
+
+  // 7. 越界路径与非法动作一律拒绝。
+  await assert.rejects(aiWrite(a, { action: 'create', path: '../越界.md', text: 'x' }), /库内/);
+  await denied(a, 'save', { path: '记录.md', revision: 'x', kind: 'text' });
+});
+
+test('AI 学技能需用户同意：拒绝不落盘，同意后生成标准 SKILL.md 且不覆盖同名', async t => {
+  const { a, skillDir, learn, setAnswer } = await fixture(t);
+  const args = { name: 'pdd-price-query', description: '查拼多多商品价格时用', content: '# 做法\n1. 先查店铺\n2. 再查价' };
+
+  setAnswer('拒绝');
+  await assert.rejects(learn(a, args), /用户拒绝/);
+  await assert.rejects(access(join(skillDir, args.name, 'SKILL.md')), /ENOENT/);
+
+  setAnswer('允许写入');
+  const saved = await learn(a, args);
+  assert.equal(saved.ok, true);
+  assert.equal(saved.name, args.name);
+  const text = await readFile(join(skillDir, args.name, 'SKILL.md'), 'utf8');
+  assert.match(text, /^---\nname: pdd-price-query\ndescription: 查拼多多商品价格时用\n---\n/);
+  assert.match(text, /# 做法/);
+
+  await assert.rejects(learn(a, args), /同名技能/);
+  await assert.rejects(learn(a, { ...args, name: 'Not-Kebab' }), /小写字母/);
 });

@@ -2,9 +2,10 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { createStore } from './store.mjs';
 import { createKnowledge } from './knowledge.mjs';
+import { createSkill } from './skills.mjs';
 
 export const name = 'project-mindmap';
-export const inject = ['sessions', 'workingDirectory', 'systemPrompt', 'tools'];
+export const inject = ['sessions', 'workingDirectory', 'systemPrompt', 'tools', 'userQuestions'];
 const CHANNEL = '/project-mindmap';
 
 function checkCwd(cwd) {
@@ -37,8 +38,9 @@ function failure(code, message) {
 
 export function apply(ctx, config = {}) {
   const home = process.env.DSH_HOME?.trim() || path.join(homedir(), '.dsh');
-  const dir = config.storeDir ?? path.join(home, 'data', 'project-mindmap', 'projects');
-  const backupDir = config.backupDir ?? path.join(home, 'data', 'project-mindmap', 'backups');
+    const dir = config.storeDir ?? path.join(home, 'data', 'project-mindmap', 'projects');
+    const backupDir = config.backupDir ?? path.join(home, 'data', 'project-mindmap', 'backups');
+    const skillDir = config.skillDir ?? path.join(home, 'skills');
   const kb = createKnowledge(createStore(dir), { backupDir });
   const snapshots = new WeakMap();
   const warned = new Map();
@@ -133,6 +135,97 @@ export function apply(ctx, config = {}) {
       exec.signal?.throwIfAborted();
       if (cwd !== local(ctx, session) || revision !== version(cwd)) throw new Error('当前项目或绑定已变化，请重新查询。');
       return answer;
+    },
+  });
+
+  // AI 写入：每次执行前用提问卡请求用户明确同意；拒绝、无人应答或子智能体调用都不写。
+  ctx.tools.register({
+    name: 'project_kb_write',
+    description: '写入当前项目绑定的知识库，每次执行前都会请求用户同意。'
+      + 'create 新建一篇笔记（path 为库内相对路径，text 为正文）；'
+      + 'append 在已有笔记末尾追加内容；'
+      + 'link 在主干导图里新增一个指向该笔记的节点（title 为节点名）。'
+      + '用户拒绝时不要重试，直接告诉用户。',
+    parameters: {
+      type: 'object', additionalProperties: false, required: ['action', 'path'],
+      properties: {
+        action: { type: 'string', enum: ['create', 'append', 'link'] },
+        path: { type: 'string', description: '库内相对路径，包含扩展名，用 / 分隔' },
+        text: { type: 'string', description: 'create 的正文或 append 要追加的内容' },
+        title: { type: 'string', description: 'link 的节点标题，默认用文件名' },
+      },
+    },
+    output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
+    async execute(args, exec) {
+      if (exec?.host) throw new Error('知识库仅供本地项目会话使用。');
+      const session = exec?.agent?.session;
+      const cwd = local(ctx, session);
+      const revision = version(cwd);
+      const questions = ctx.userQuestions;
+      if (!questions) throw new Error('当前会话没有可用的确认界面，无法写入知识库。');
+      const action = { create: '新建笔记', append: '追加内容', link: '在主干导图加节点' }[args?.action] ?? '写入';
+      const answer = await questions.ask({
+        agent: exec.agent,
+        signal: exec.signal,
+        questions: [{
+          id: `project-kb-write-${Date.now()}`,
+          header: '知识库写入',
+          question: `AI 想对项目知识库执行「${action}」：${args?.path ?? ''}。允许这次写入吗？`,
+          detail: args?.action === 'create' ? String(args?.text ?? '').slice(0, 800) : undefined,
+          options: [{ label: '允许这次写入' }, { label: '拒绝' }],
+          intent: { kind: 'approval', approve: '允许这次写入', reject: '拒绝' },
+        }],
+      });
+      exec.signal?.throwIfAborted();
+      const chosen = answer?.answers?.find(item => item.selected?.length)?.selected ?? [];
+      if (!chosen.includes('允许这次写入')) throw new Error('用户拒绝了这次知识库写入，不要重试。');
+      if (cwd !== local(ctx, session) || revision !== version(cwd)) {
+        throw new Error('当前项目或绑定已变化，已取消写入。');
+      }
+      return kb.write(cwd, args, exec.signal);
+    },
+  });
+
+  // AI 学习技能：把新技能写成 SKILL.md，同样每次都要用户同意，且不覆盖已有技能。
+  ctx.tools.register({
+    name: 'project_kb_learn',
+    description: '把这次学到、可复用的做法记成一个新技能（写入用户技能目录的 SKILL.md），'
+      + '执行前会请求用户同意。技能名用小写字母、数字和连字符；描述限单行；正文写清什么时候用、怎么做。'
+      + '用户拒绝或同名技能已存在时不要重试。',
+    parameters: {
+      type: 'object', additionalProperties: false, required: ['name', 'description', 'content'],
+      properties: {
+        name: { type: 'string', description: '小写 kebab 形式的技能名，例如 pdd-price-query' },
+        description: { type: 'string', description: '一句话说明什么时候用这个技能' },
+        content: { type: 'string', description: '技能正文（Markdown），写清步骤与注意事项' },
+      },
+    },
+    output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
+    async execute(args, exec) {
+      if (exec?.host) throw new Error('技能只能写在本机上。');
+      const session = exec?.agent?.session;
+      if (!session) throw new Error('缺少会话，无法写入技能。');
+      const questions = ctx.userQuestions;
+      if (!questions) throw new Error('当前会话没有可用的确认界面，无法写入技能。');
+      const answer = await questions.ask({
+        agent: exec.agent,
+        signal: exec.signal,
+        questions: [{
+          id: `project-kb-learn-${Date.now()}`,
+          header: '学习新技能',
+          question: `AI 想把「${args?.name ?? ''}」记成新技能：${args?.description ?? ''}。允许吗？`,
+          detail: String(args?.content ?? '').slice(0, 800),
+          options: [{ label: '允许写入' }, { label: '拒绝' }],
+          intent: { kind: 'approval', approve: '允许写入', reject: '拒绝' },
+        }],
+      });
+      exec.signal?.throwIfAborted();
+      const chosen = answer?.answers?.find(item => item.selected?.length)?.selected ?? [];
+      if (!chosen.includes('允许写入')) throw new Error('用户拒绝了这次技能写入，不要重试。');
+      const result = await createSkill({ root: skillDir, name: args?.name, description: args?.description,
+        content: args?.content, signal: exec.signal });
+      exec.signal?.throwIfAborted();
+      return JSON.stringify({ ok: true, name: result.name, path: result.path, bytes: result.bytes });
     },
   });
 }

@@ -5,7 +5,7 @@ import { mkdir, open, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  checkDirectory, localDirectory, MAX_BYTES, ordinaryFile, readCheckedFile, readNoteBytes,
+  checkDirectory, localDirectory, MAX_BYTES, ordinaryFile, readCheckedFile, readNoteBytes, resolveNewPath,
 } from './library.mjs';
 
 const locks = new Map();
@@ -277,5 +277,29 @@ export async function saveSource(options) {
   } catch (error) {
     if (error?.code === 'ENOENT') throw conflict(error);
     throw failure(error, '无法保存笔记');
+  }
+}
+
+/**
+ * 新建一篇笔记。只在库内、目标不存在时创建，不覆盖已有文件，也不留临时件。
+ * @param options { root, path, content, signal }
+ * @returns { path, revision, backup: null }
+ */
+export async function createNote(options) {
+  const { root, path: relative, content, signal } = options ?? {};
+  try {
+    cancelled(signal);
+    if (typeof relative !== 'string') throw new Error('请提供库内笔记相对路径');
+    validateText(content);
+    const { dir, target } = await resolveNewPath(root, relative);
+    cancelled(signal);
+    const record = await createExclusive(dir, path.basename(target), Buffer.from(content, 'utf8'));
+    cancelled(signal);
+    const saved = await snapshot(root, relative);
+    if (!sameFile(record.info, saved.info) || saved.raw !== content) throw conflict();
+    return { path: relative, revision: saved.revision, backup: null };
+  } catch (error) {
+    if (error?.code === 'EEXIST') throw new Error('同名笔记已存在，请换一个文件名');
+    throw failure(error, '无法新建笔记');
   }
 }

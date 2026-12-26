@@ -1,0 +1,16 @@
+const fs=require('fs');
+const archive=process.argv[2];
+const fd=fs.openSync(archive,'r');
+const st=fs.statSync(archive);
+const b=Buffer.alloc(64);
+fs.readSync(fd,b,0,64,0);
+console.log('fileSize',st.size);
+console.log('u32@0',b.readUInt32LE(0));
+console.log('u32@4',b.readUInt32LE(4));
+console.log('u32@8',b.readUInt32LE(8));
+console.log('u32@12',b.readUInt32LE(12));
+const idx=JSON.parse(fs.readFileSync(process.argv[3],'utf8'));
+const keys=Object.keys(idx.files);
+console.log('baseOffset',idx.baseOffset, typeof idx.baseOffset);
+console.log(JSON.stringify(idx.files['/dsh/package.json']));
+console.log(JSON.stringify(idx.files[keys[0]]));
