@@ -1,3 +1,4 @@
 node_modules/
 .pack-*/
 *.tgz
+_asar_probe/
